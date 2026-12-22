@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CustomSongWidget.hpp>
+#include <Geode/utils/web.hpp>
 #include <algorithm>
 #include <cctype>
 
@@ -24,38 +25,103 @@ static std::string artistURL(std::string const& name) {
     return "https://www.newgrounds.com/search/conduct/audio?terms=" + query;
 }
 
+struct Song {
+    int id;
+    std::string name;
+};
+
+static std::string clean(std::string s) {
+    string::replaceIP(s, "&quot;", "\"");
+    string::replaceIP(s, "&#039;", "'");
+    string::replaceIP(s, "&amp;", "&");
+    return s;
+}
+
+// reads song IDs and names from a Newgrounds audio page
+static std::vector<Song> parseSongs(std::string const& html) {
+    std::vector<Song> songs;
+    std::string const key = "/audio/listen/";
+    size_t pos = 0;
+    while ((pos = html.find(key, pos)) != std::string::npos) {
+        pos += key.size();
+        size_t end = pos;
+        while (end < html.size() && std::isdigit(static_cast<unsigned char>(html[end]))) ++end;
+        auto id = numFromString<int>(html.substr(pos, end - pos)).unwrapOr(0);
+        if (id <= 0) continue;
+        if (std::any_of(songs.begin(), songs.end(), [&](Song const& s) { return s.id == id; })) continue;
+
+        auto block = html.substr(end, html.find("</a>", end) - end);
+        std::string name;
+        auto start = block.find("title=\"");
+        if (start != std::string::npos) {
+            start += 7;
+            name = block.substr(start, block.find('"', start) - start);
+        }
+        else if ((start = block.find("<h4>")) != std::string::npos) {
+            start += 4;
+            name = block.substr(start, block.find("</h4>", start) - start);
+        }
+        if (!name.empty()) songs.push_back({ id, clean(name) });
+    }
+    return songs;
+}
+
 class AuthorPopup : public geode::Popup {
 protected:
     std::string m_artist;
+    std::vector<Song> m_songs;
+    ScrollLayer* m_scroll = nullptr;
+    CCLabelBMFont* m_status = nullptr;
+    async::TaskHolder<web::WebResponse> m_request;
 
     bool init(std::string const& artist) {
         if (!Popup::init(340.f, 240.f)) return false;
         m_artist = artist;
         this->setTitle(artist.c_str());
 
-        auto size = CCSize{ 300.f, 150.f };
-        auto scroll = ScrollLayer::create(size);
-        scroll->setPosition({ 20.f, 50.f });
-        m_mainLayer->addChild(scroll);
+        m_scroll = ScrollLayer::create({ 300.f, 140.f });
+        m_scroll->setPosition({ 20.f, 50.f });
+        m_mainLayer->addChild(m_scroll);
 
-        std::vector<SongInfoObject*> songs;
+        m_status = CCLabelBMFont::create("Loading...", "bigFont.fnt");
+        m_status->setScale(.35f);
+        m_status->setPosition({ 170.f, 198.f });
+        m_mainLayer->addChild(m_status);
+
+        // saved songs first, so it works without internet
         if (auto all = MusicDownloadManager::sharedState()->getDownloadedSongs()) {
             for (auto song : CCArrayExt<SongInfoObject*>(all)) {
-                if (lower(song->m_artistName) == lower(artist)) songs.push_back(song);
+                if (lower(song->m_artistName) == lower(artist)) {
+                    m_songs.push_back({ song->m_songID, song->m_songName });
+                }
             }
         }
+        this->showSongs();
+        this->loadOnline();
+
+        auto web = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("Newgrounds"), this, menu_selector(AuthorPopup::onWeb)
+        );
+        web->setPosition({ 170.f, 27.f });
+        m_buttonMenu->addChild(web);
+        return true;
+    }
+
+    void showSongs() {
+        auto content = m_scroll->m_contentLayer;
+        content->removeAllChildren();
 
         float row = 30.f;
-        float height = std::max(size.height, row * songs.size());
-        scroll->m_contentLayer->setContentSize({ size.width, height });
+        float height = std::max(140.f, row * m_songs.size());
+        content->setContentSize({ 300.f, height });
 
         float y = height - row / 2;
-        for (auto song : songs) {
-            auto name = CCLabelBMFont::create(song->m_songName.c_str(), "bigFont.fnt");
+        for (auto const& song : m_songs) {
+            auto name = CCLabelBMFont::create(song.name.c_str(), "bigFont.fnt");
             name->setAnchorPoint({ 0.f, .5f });
             name->setPosition({ 5.f, y });
             name->limitLabelWidth(200.f, .5f, .1f);
-            scroll->m_contentLayer->addChild(name);
+            content->addChild(name);
 
             auto menu = CCMenu::create();
             menu->setPosition({ 260.f, y });
@@ -65,26 +131,36 @@ protected:
             );
             btn->setScale(.7f);
             btn->m_baseScale = .7f;
-            btn->setTag(song->m_songID);
+            btn->setTag(song.id);
             menu->addChild(btn);
-            scroll->m_contentLayer->addChild(menu);
+            content->addChild(menu);
             y -= row;
         }
-        scroll->moveToTop();
+        m_scroll->moveToTop();
+    }
 
-        if (songs.empty()) {
-            auto none = CCLabelBMFont::create("No saved songs found", "bigFont.fnt");
-            none->setScale(.5f);
-            none->setPosition({ 170.f, 125.f });
-            m_mainLayer->addChild(none);
+    void showOffline() {
+        m_status->setString(m_songs.empty() ? "Can't load. No saved songs." : "Can't load. Saved songs only.");
+    }
+
+    void loadOnline() {
+        auto url = artistURL(m_artist);
+        // only simple names have their own Newgrounds page
+        if (url.find(".newgrounds.com/audio") == std::string::npos || url.find("search") != std::string::npos) {
+            m_status->setString("Saved songs only");
+            return;
         }
-
-        auto web = CCMenuItemSpriteExtra::create(
-            ButtonSprite::create("Newgrounds"), this, menu_selector(AuthorPopup::onWeb)
+        m_request.spawn(
+            web::WebRequest().userAgent("Mozilla/5.0").timeout(std::chrono::seconds(10)).get(url),
+            [this](web::WebResponse res) {
+                if (!res.ok()) return this->showOffline();
+                auto songs = parseSongs(res.string().unwrapOr(""));
+                if (songs.empty()) return this->showOffline();
+                m_songs = std::move(songs);
+                m_status->setString("Songs from Newgrounds");
+                this->showSongs();
+            }
         );
-        web->setPosition({ 170.f, 27.f });
-        m_buttonMenu->addChild(web);
-        return true;
     }
 
     void onCopy(CCObject* sender) {
