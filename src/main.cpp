@@ -80,7 +80,7 @@ protected:
         this->setTitle(artist.c_str());
 
         m_scroll = ScrollLayer::create({ 300.f, 140.f });
-        m_scroll->setPosition({ 20.f, 50.f });
+        m_scroll->setPosition({ 170.f, 120.f });
         m_mainLayer->addChild(m_scroll);
 
         m_status = CCLabelBMFont::create("Loading...", "bigFont.fnt");
@@ -99,11 +99,6 @@ protected:
         this->showSongs();
         this->loadOnline();
 
-        auto web = CCMenuItemSpriteExtra::create(
-            ButtonSprite::create("Newgrounds"), this, menu_selector(AuthorPopup::onWeb)
-        );
-        web->setPosition({ 170.f, 27.f });
-        m_buttonMenu->addChild(web);
         return true;
     }
 
@@ -166,10 +161,6 @@ protected:
     void onCopy(CCObject* sender) {
         clipboard::write(std::to_string(sender->getTag()));
         Notification::create("Song ID copied", NotificationIcon::Success)->show();
-    }
-
-    void onWeb(CCObject*) {
-        web::openLinkInBrowser(artistURL(m_artist));
     }
 
 public:
