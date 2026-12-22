@@ -1,0 +1,14 @@
+{
+    "geode": "6.1.0",
+    "gd": {
+        "android": "2.2091",
+        "win": "2.2091",
+        "mac": "2.2091",
+        "ios": "2.2091"
+    },
+    "version": "v1.0.0",
+    "id": "honislav.song-author",
+    "name": "Song Author",
+    "developer": "Honislav",
+    "description": "Tap a song's author in the editor to see more songs by them."
+}
