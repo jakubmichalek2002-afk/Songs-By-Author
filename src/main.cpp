@@ -151,7 +151,7 @@ protected:
             return;
         }
         m_request.spawn(
-            web::WebRequest().userAgent("Mozilla/5.0").timeout(std::chrono::seconds(10)).get(url),
+            web::WebRequest().userAgent("Mozilla/5.0").timeout(asp::Duration::fromSecs(10)).get(url),
             [this](web::WebResponse res) {
                 if (!res.ok()) return this->showOffline();
                 auto songs = parseSongs(res.string().unwrapOr(""));
